@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# /naval — Naval Ravikant AI Mentor Suite
+# Multi-platform installer: Claude Code, Codex, Kiro, Cursor, OpenClaw
+
+SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Sub-skills (name:subdirectory)
+SUB_SKILLS=("naval-wealth:wealth" "naval-think:think" "naval-happy:happy" "naval-build:build" "naval-read:read" "naval-focus:focus")
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+info()  { echo -e "${GREEN}▸${NC} $1"; }
+warn()  { echo -e "${YELLOW}▸${NC} $1"; }
+error() { echo -e "${RED}▸${NC} $1" >&2; }
+header(){ echo -e "${CYAN}▸${NC} $1"; }
+
+# --- Parse args ---
+HOST=""
+LOCAL=false
+UNINSTALL=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --host=*) HOST="${arg#*=}" ;;
+    --local) LOCAL=true ;;
+    --uninstall) UNINSTALL=true ;;
+    --help|-h)
+      echo ""
+      echo "Usage: ./setup [OPTIONS]"
+      echo ""
+      echo "Options:"
+      echo "  --host=PLATFORM  Target platform: claude, codex, kiro, cursor, openclaw, all, auto (default: auto)"
+      echo "  --local          Install to project scope instead of global"
+      echo "  --uninstall      Remove all installed skills"
+      echo "  --help           Show this message"
+      echo ""
+      echo "Examples:"
+      echo "  ./setup                    Auto-detect installed platforms"
+      echo "  ./setup --host=claude      Install for Claude Code only"
+      echo "  ./setup --host=all         Install for all supported platforms"
+      echo "  ./setup --local            Project-scoped install (current directory)"
+      exit 0
+      ;;
+  esac
+done
+
+echo ""
+echo -e "${BOLD}🧘 /naval — Naval Ravikant AI Mentor Suite (7 skills)${NC}"
+echo ""
+
+# --- Platform detection ---
+detect_platforms() {
+  local platforms=()
+  command -v claude >/dev/null 2>&1 && platforms+=("claude")
+  command -v codex >/dev/null 2>&1 && platforms+=("codex")
+  command -v kiro >/dev/null 2>&1 && platforms+=("kiro")
+  if command -v cursor >/dev/null 2>&1 || [ -d "$HOME/.cursor" ]; then
+    platforms+=("cursor")
+  fi
+  command -v openclaw >/dev/null 2>&1 && platforms+=("openclaw")
+  if [ ${#platforms[@]} -eq 0 ]; then
+    platforms+=("claude")
+  fi
+  echo "${platforms[@]}"
+}
+
+if [ -z "$HOST" ] || [ "$HOST" = "auto" ]; then
+  PLATFORMS=($(detect_platforms))
+  info "Auto-detected: ${PLATFORMS[*]}"
+elif [ "$HOST" = "all" ]; then
+  PLATFORMS=("claude" "codex" "kiro" "cursor" "openclaw")
+else
+  PLATFORMS=("$HOST")
+fi
+
+# --- Uninstall ---
+if [ "$UNINSTALL" = true ]; then
+  for platform in "${PLATFORMS[@]}"; do
+    case "$platform" in
+      claude) SKILLS_DIR="$HOME/.claude/skills" ;;
+      codex) SKILLS_DIR="$HOME/.codex/skills" ;;
+      kiro) SKILLS_DIR="$HOME/.kiro/skills" ;;
+      cursor) SKILLS_DIR="$HOME/.cursor/rules" ;;
+      openclaw) SKILLS_DIR="$HOME/.openclaw/skills" ;;
+    esac
+
+    if [ "$platform" = "cursor" ]; then
+      rm -f "${SKILLS_DIR}/naval.mdc"
+      for entry in "${SUB_SKILLS[@]}"; do
+        rm -f "${SKILLS_DIR}/${entry%%:*}.mdc"
+      done
+    else
+      rm -rf "${SKILLS_DIR}/naval"
+      for entry in "${SUB_SKILLS[@]}"; do
+        rm -rf "${SKILLS_DIR}/${entry%%:*}"
+      done
+    fi
+    info "Uninstalled from ${platform}"
+  done
+  echo -e "${GREEN}${BOLD}✓ Uninstalled.${NC}"
+  exit 0
+fi
+
+# --- Symlink helper ---
+symlink_skill() {
+  local source="$1"
+  local target="$2"
+  local name="$3"
+
+  if [ ! -f "${source}/SKILL.md" ]; then
+    warn "Skipping ${name} — SKILL.md not found"
+    return 1
+  fi
+
+  mkdir -p "$(dirname "$target")"
+
+  if [ -L "$target" ]; then
+    rm "$target"
+  elif [ -d "$target" ]; then
+    local real_source real_target
+    real_source="$(cd "$source" && pwd -P)"
+    real_target="$(cd "$target" && pwd -P)"
+    if [ "$real_source" = "$real_target" ]; then
+      return 0
+    fi
+    mv "$target" "${target}.bak"
+  fi
+
+  ln -sf "$source" "$target"
+  return 0
+}
+
+# --- Install for each platform ---
+TOTAL_INSTALLED=0
+
+for platform in "${PLATFORMS[@]}"; do
+  echo ""
+  header "Installing for ${platform}..."
+
+  case "$platform" in
+    claude)
+      if [ "$LOCAL" = true ]; then
+        SKILLS_DIR=".claude/skills"
+      else
+        SKILLS_DIR="$HOME/.claude/skills"
+      fi
+      ;;
+    codex)
+      if [ "$LOCAL" = true ]; then
+        SKILLS_DIR=".agents/skills"
+      else
+        SKILLS_DIR="$HOME/.codex/skills"
+      fi
+      ;;
+    kiro)
+      if [ "$LOCAL" = true ]; then
+        SKILLS_DIR=".kiro/skills"
+      else
+        SKILLS_DIR="$HOME/.kiro/skills"
+      fi
+      ;;
+    cursor)
+      if [ "$LOCAL" = true ]; then
+        SKILLS_DIR=".cursor/rules"
+      else
+        SKILLS_DIR="$HOME/.cursor/rules"
+      fi
+      ;;
+    openclaw)
+      if [ "$LOCAL" = true ]; then
+        SKILLS_DIR="skills"
+      else
+        SKILLS_DIR="$HOME/.openclaw/skills"
+      fi
+      ;;
+    *)
+      error "Unknown platform: ${platform}"
+      continue
+      ;;
+  esac
+
+  INSTALLED=0
+
+  if [ "$platform" = "cursor" ]; then
+    mkdir -p "$SKILLS_DIR"
+
+    generate_cursor_rule() {
+      local skill_name="$1"
+      local source_dir="$2"
+      local target_file="${SKILLS_DIR}/${skill_name}.mdc"
+
+      if [ ! -f "${source_dir}/SKILL.md" ]; then
+        return 1
+      fi
+
+      local description
+      description=$(sed -n '/^---$/,/^---$/{ /^description:/{ s/^description: *//; p; } }' "${source_dir}/SKILL.md")
+
+      local content
+      content=$(awk '/^---$/{c++; next} c>=2' "${source_dir}/SKILL.md")
+
+      cat > "$target_file" << MDCEOF
+---
+description: ${description}
+alwaysApply: false
+---
+${content}
+MDCEOF
+      return 0
+    }
+
+    if generate_cursor_rule "naval" "$SKILL_DIR"; then
+      info "Installed naval.mdc"
+      INSTALLED=$((INSTALLED + 1))
+    fi
+
+    for entry in "${SUB_SKILLS[@]}"; do
+      c_skill_name="${entry%%:*}"
+      c_sub_dir="${entry##*:}"
+      if generate_cursor_rule "$c_skill_name" "${SKILL_DIR}/${c_sub_dir}"; then
+        info "Installed ${c_skill_name}.mdc"
+        INSTALLED=$((INSTALLED + 1))
+      fi
+    done
+
+  else
+    mkdir -p "$SKILLS_DIR"
+
+    NAVAL_TARGET="${SKILLS_DIR}/naval"
+    REAL_SKILL_DIR="$(cd "$SKILL_DIR" && pwd -P)"
+    if [ -d "$NAVAL_TARGET" ] && [ ! -L "$NAVAL_TARGET" ]; then
+      REAL_TARGET="$(cd "$NAVAL_TARGET" && pwd -P)"
+      if [ "$REAL_SKILL_DIR" = "$REAL_TARGET" ]; then
+        info "Installed /naval (already in place)"
+        INSTALLED=$((INSTALLED + 1))
+      else
+        symlink_skill "$SKILL_DIR" "$NAVAL_TARGET" "naval" && {
+          info "Installed /naval"
+          INSTALLED=$((INSTALLED + 1))
+        }
+      fi
+    else
+      symlink_skill "$SKILL_DIR" "$NAVAL_TARGET" "naval" && {
+        info "Installed /naval"
+        INSTALLED=$((INSTALLED + 1))
+      }
+    fi
+
+    for entry in "${SUB_SKILLS[@]}"; do
+      skill_name="${entry%%:*}"
+      sub_dir="${entry##*:}"
+      source="${SKILL_DIR}/${sub_dir}"
+      target="${SKILLS_DIR}/${skill_name}"
+
+      if symlink_skill "$source" "$target" "$skill_name"; then
+        info "Installed /${skill_name}"
+        INSTALLED=$((INSTALLED + 1))
+      fi
+    done
+  fi
+
+  info "${platform}: ${INSTALLED} skills installed"
+  TOTAL_INSTALLED=$((TOTAL_INSTALLED + INSTALLED))
+done
+
+# --- Summary ---
+echo ""
+echo -e "${GREEN}${BOLD}✓ ${TOTAL_INSTALLED} total skill installs across ${#PLATFORMS[@]} platform(s).${NC}"
+echo ""
+echo -e "  ${BOLD}/naval${NC}          General mentor — wealth, happiness, philosophy"
+echo -e "  ${BOLD}/naval-wealth${NC}   Specific knowledge + leverage + accountability"
+echo -e "  ${BOLD}/naval-think${NC}    Mental models + clear thinking + judgment"
+echo -e "  ${BOLD}/naval-happy${NC}    Happiness as a skill + peace + acceptance"
+echo -e "  ${BOLD}/naval-build${NC}    Productize yourself + permissionless leverage"
+echo -e "  ${BOLD}/naval-read${NC}     Reading philosophy + intellectual compounding"
+echo -e "  ${BOLD}/naval-focus${NC}    Cut noise + aspirational hourly rate + compound"
+echo ""
+echo -e "${YELLOW}${BOLD}⚠  IMPORTANT: Restart your editor to activate the skills.${NC}"
+echo -e "${YELLOW}   Skills won't appear until the skill registry reloads.${NC}"
+echo ""
+echo -e "   • ${BOLD}Claude Code${NC}  — quit and reopen, or start a new session"
+echo -e "   • ${BOLD}Cursor${NC}       — reload window (Cmd+Shift+P → 'Reload Window')"
+echo -e "   • ${BOLD}Codex${NC}        — restart the Codex CLI"
+echo -e "   • ${BOLD}Kiro${NC}         — close and reopen the workspace"
+echo -e "   • ${BOLD}OpenClaw${NC}     — restart the OpenClaw session"
+echo ""
